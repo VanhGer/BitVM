@@ -105,6 +105,8 @@ pub fn u32_add_drop(a: u32, b: u32) -> Script {
 
 #[cfg(test)]
 mod test {
+    use bitcoin::opcodes::all::OP_EQUAL;
+    use bitcoin::opcodes::Ordinary::OP_DROP;
     use super::*;
     use crate::u32::u32_std::{u32_equal, u32_equalverify, u32_push};
     use rand::Rng;
@@ -163,5 +165,19 @@ mod test {
                 run(script_with_carry);
             }
         }
+    }
+
+    #[test]
+    fn test_dummy() {
+        let x = 1;
+        let y = 2;
+        let sc = script!(
+                { u32_push(x) }
+                { u32_push(y) }
+                { u32_add(1, 0) }
+                { u32_push(x + y + 1) }
+                { u32_equalverify() }
+        );
+        run(sc);
     }
 }

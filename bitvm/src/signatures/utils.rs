@@ -30,7 +30,7 @@ pub(super) fn checksum_to_digits(mut checksum: u32, base: u32, n_digits: u32) ->
     let mut digits = vec![0; n_digits as usize]; // cast safety: 32-bit machine or higher
 
     for digit in digits.iter_mut().rev() {
-        *digit = checksum % base;
+        *digit = checksum % base;   
         checksum = (checksum - *digit) / base;
     }
 

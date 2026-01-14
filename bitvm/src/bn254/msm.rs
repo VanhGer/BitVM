@@ -254,7 +254,7 @@ fn accumulate_addition_chain_for_a_scalar_mul(
                 {vec_add_scr[i].clone()}
                 // [hints, t+q]
                 {Fr::fromaltstack()}
-                // [hints, t+q, scalar]
+                // [hints, t+q, scalar] [t]
             }
             // [t+q, scalar] [t]
             {Fr::drop()}

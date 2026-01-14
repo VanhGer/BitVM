@@ -117,14 +117,14 @@ impl Fq {
 
         let script = script! {
             for _ in 0..Self::N_LIMBS {
-                OP_DEPTH OP_1SUB OP_ROLL // hints
+                OP_DEPTH OP_1SUB OP_ROLL // hints, move the last element to the top in the stack.
             }
             // { Fq::push(ark_bn254::Fq::from_str(&q.to_string()).unwrap()) }
             { Fq::roll(a_depth + 1) }
             { Fq::roll(b_depth + 1) }
             { Fq::tmul() }
         };
-        hints.push(Hint::BigIntegerTmulLC1(q));
+    hints.push(Hint::BigIntegerTmulLC1(q));
 
         (script, hints)
     }
@@ -1063,6 +1063,30 @@ mod test {
             };
             run(script);
         }
+    }
+
+    #[test]
+    fn test_dummy_hinted() {
+        let a = ark_bn254::Fq::from(120);
+        let b = ark_bn254::Fq::from(45);
+        let c = a.mul(&b);
+
+        let (hinted_mul, hints) = Fq::hinted_mul(1, a, 0, b);
+
+        // println!("hinted mul: {:?}", hinted_mul);
+        println!("hints: {:?}", hints);
+
+        let script = script! {
+            for hint in hints {
+                { hint.push() }
+            }
+            { Fq::push(a) }
+            { Fq::push(b) }
+            { hinted_mul.clone() }
+        };
+
+        run(script);
+
     }
 
     #[test]
