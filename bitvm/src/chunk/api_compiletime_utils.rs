@@ -98,6 +98,7 @@ pub(crate) fn append_bitcom_locking_script_to_partial_scripts(
             let mut full_script_bytes = bit_scr.compile().to_bytes();
             full_script_bytes.extend_from_slice(op_scr.as_bytes());
             ScriptBuf::from_bytes(full_script_bytes)
+            // ScriptBuf::from_bytes(bit_scr.compile().to_bytes())
         })
         .collect();
     res

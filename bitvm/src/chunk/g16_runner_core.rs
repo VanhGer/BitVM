@@ -334,6 +334,8 @@ pub(crate) fn groth16_generate_segments(
     f_acc = wrap_hints_dense_dense_mul(skip_evaluation, all_output_hints.len(), &f_acc, &lev);
     push_compare_or_return!(f_acc);
 
+    println!("segment sizes: {:?}", all_output_hints.len());
+
     let valid_facc = wrap_chunk_final_verify(
         skip_evaluation,
         all_output_hints.len(),
@@ -350,7 +352,7 @@ pub(crate) fn groth16_generate_segments(
 }
 
 #[allow(clippy::type_complexity)]
-fn raw_input_proof_to_segments(
+pub(crate) fn raw_input_proof_to_segments(
     eval_ins: InputProofRaw,
     all_output_hints: &mut Vec<Segment>,
 ) -> (

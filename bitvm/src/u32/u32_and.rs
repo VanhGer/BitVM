@@ -140,15 +140,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn test_and_vjp() {
-        let a = 10;
-        let b = 15;
-        let sc = script!(
-            { u8_push_xor_table() }
-        );
-
-        run(sc);
-    }
 }

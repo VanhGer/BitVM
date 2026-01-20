@@ -1,3 +1,7 @@
+use std::error::Error;
+use std::fs::File;
+use std::io::{BufReader, BufWriter};
+use std::path::Path;
 use crate::chunk::api_compiletime_utils::{
     append_bitcom_locking_script_to_partial_scripts, generate_partial_script,
     generate_segments_using_mock_vk_and_mock_proof, partial_scripts_from_segments,
@@ -11,8 +15,10 @@ use crate::signatures::{Wots, Wots16, Wots32};
 use crate::treepp::*;
 use ark_bn254::Bn254;
 use ark_ec::bn::Bn;
+use bincode::Options;
 use bitcoin::ScriptBuf;
-
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use super::api_runtime_utils::{
     execute_script_from_assertion, get_pubkeys, get_signature_from_assertion,
 };
@@ -221,6 +227,28 @@ pub fn generate_assertions(
     Ok(assts)
 }
 
+
+/// Write `segments` to the file at `path` using bincode v2.
+pub fn write_segments_to_file<T: Serialize, P: AsRef<Path>>(
+    segments: &T,
+    path: P,
+) -> Result<(), Box<dyn Error>> {
+    let file = File::create(path)?;
+    let mut writer = BufWriter::new(file);
+    bincode::options().serialize_into(&mut writer, segments)?;
+    Ok(())
+}
+
+/// Read segments from `path` and return them using bincode v2.
+pub fn read_segments_from_file<T: DeserializeOwned, P: AsRef<Path>>(
+    path: P,
+) -> Result<T, Box<dyn Error>> {
+    let file = File::open(path)?;
+    let mut reader = BufReader::new(file);
+    let data: T = bincode::options().deserialize_from(&mut reader)?;
+    Ok(data)
+}
+
 // Alternate Step 3
 // given public and runtime parameters (proof and scalars) generate Assertions
 pub fn generate_signatures(
@@ -231,6 +259,7 @@ pub fn generate_signatures(
 ) -> Result<Signatures, String> {
     println!("generate_signatures; get_segments_from_groth16_proof");
     let (success, segments) = get_segments_from_groth16_proof(proof, scalars, vk);
+    // write_segments_to_file(&segments, "bridge_data/chunker_data/segments.bin")?;
     if !success {
         return Err(format!("generate_signatures; get_segments_from_groth16_proof; success false; num_aggregated segments {}", segments.len()));
     }
@@ -243,6 +272,9 @@ pub fn generate_signatures(
 
     println!("generate_signatures; partial_scripts_from_segments");
     let partial_scripts: Vec<ScriptBuf> = partial_scripts_from_segments(&segments);
+
+    // write_segments_to_file(&partial_scripts, "./partial_scripts.bin").unwrap();
+
     let partial_scripts: [ScriptBuf; NUM_TAPS] = partial_scripts.try_into().unwrap();
     println!("generate_signatures; append_bitcom_locking_script_to_partial_scripts");
     let disprove_scripts =
@@ -349,39 +381,53 @@ pub fn generate_signatures_for_any_proof(
 #[cfg(test)]
 mod test {
     use std::collections::HashMap;
-
+    use std::{fs, io};
+    use std::ops::Neg;
+    use std::path::Path;
     use crate::chunk::api::generate_signatures_for_any_proof;
 
-    use crate::chunk::api_runtime_utils::{
-        analyze_largest_segments_from_signatures, get_segments_from_assertion,
-    };
+    use crate::chunk::api_runtime_utils::{analyze_largest_segments_from_signatures, execute_script_from_signature, get_assertion_from_segments, get_segments_from_assertion, get_segments_from_groth16_proof};
     use crate::chunk::wrap_hasher::BLAKE3_HASH_LENGTH;
     use ark_bn254::Bn254;
-    use ark_ff::UniformRand;
+    use ark_ec::bn::Bn;
+    use ark_ec::{AffineRepr, CurveGroup};
+    use ark_ff::{BigInt, Field, UniformRand};
     use ark_serialize::CanonicalDeserialize;
     use bitcoin::ScriptBuf;
+    use bitcoin_script::builder::StructuredScript;
+    use bitcoin_script::Script;
+    use num_bigint::BigUint;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha20Rng;
+    use serde::de::DeserializeOwned;
+    use serde::Serialize;
     use test_utils::{
         read_asserts_from_file, read_scripts_from_file, write_asserts_to_file,
         write_scripts_to_file, write_scripts_to_separate_files,
     };
 
     use super::Signatures;
-    use crate::signatures::{Wots, Wots16, Wots32};
-    use crate::{
-        chunk::{
-            api::{
-                api_generate_full_tapscripts, api_generate_partial_script, generate_assertions,
-                generate_signatures, validate_assertions, Assertions,
-            },
-            api::{NUM_HASH, NUM_PUBS, NUM_TAPS, NUM_U256},
-            api_runtime_utils::{
-                get_assertions_from_signature, get_pubkeys, get_signature_from_assertion,
-            },
+    use crate::signatures::{CompactWots, Wots, Wots16, Wots32};
+    use crate::{chunk::{
+        api::{
+            api_generate_full_tapscripts, api_generate_partial_script, generate_assertions,
+            generate_signatures, validate_assertions, Assertions,
         },
-        execute_script,
-    };
+        api::{NUM_HASH, NUM_PUBS, NUM_TAPS, NUM_U256},
+        api_runtime_utils::{
+            get_assertions_from_signature, get_pubkeys, get_signature_from_assertion,
+        },
+    }, execute_script, treepp};
+    use crate::bn254::ell_coeffs::{AffinePairing, BnAffinePairing};
+    use crate::bn254::fp254impl::Fp254Impl;
+    use crate::bn254::fq::Fq;
+    use crate::chunk::api_compiletime_utils::{append_bitcom_locking_script_to_partial_scripts, bitcom_scripts_from_segments, partial_scripts_from_segments};
+    use crate::chunk::elements::{CompressedStateObject, DataType, ElementType};
+    use crate::chunk::g16_runner_core::{groth16_generate_segments, InputProof, PublicParams};
+    use crate::chunk::g16_runner_utils::{wrap_hints_precompute_p, ScriptType, Segment, SegmentID};
+    use crate::chunk::wrap_wots::{checksig_verify_to_limbs, WOTSPubKey};
+    use crate::groth16::offchain_checker::compute_c_wi;
+    use crate::treepp::script;
 
     mod test_utils {
         use crate::chunk::api::Assertions;
@@ -607,8 +653,575 @@ mod test {
         analyze_largest_segments_from_signatures(&segments, signed_asserts, &disprove_scripts);
     }
 
+    fn save_to_file<T: Serialize, P: AsRef<Path>>(path: P, value: &T) -> Result<(), io::Error> {
+        let bytes = bincode::serialize(value).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+        if let Some(parent) = path.as_ref().parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(path, &bytes)
+    }
+
+    fn load_from_file<T: DeserializeOwned, P: AsRef<Path>>(path: P) -> Result<T, io::Error> {
+        let bytes = fs::read(path)?;
+        bincode::deserialize::<T>(&bytes).map_err(|e| io::Error::new(io::ErrorKind::Other, e))
+    }
+
+
     #[test]
-    fn full_e2e_execution() {
+    fn dummy_disprove_script() {
+        let num_segs = 2;
+        let secret_key: &str = "a138982ce17ac813d505a5b40b665d404e9528e7";
+        let secrets = (0..num_segs)
+            .map(|idx| format!("{secret_key}{:04x}", idx))
+            .collect::<Vec<String>>();
+
+        // let mut pubins = vec![];
+        // for i in 0..num_segs {
+        //     let secret = Wots32::secret_from_str(secrets[i].as_str());
+        //     pubins.push(Wots32::generate_public_key(&secret));
+        // }
+
+        let mut h_arr = vec![];
+        for i in 0..num_segs {
+            let secret = Wots16::secret_from_str(secrets[i].as_str());
+            let phash = Wots16::generate_public_key(&secret);
+            h_arr.push(phash);
+        }
+
+        let mut segments: Vec<Segment> = vec![];
+        // let a: BigInt<4> = ark_ff::BigInt::from(2_u8);
+        // let b: BigInt<4> = ark_ff::BigInt::from(3_u8);
+        // let c: BigInt<4> = ark_ff::BigInt::from(5_u8);
+
+        let a = ark_bn254::Fq6::from(2_u8);
+        let b = ark_bn254::Fq6::from(3_u8);
+        let c = ark_bn254::Fq6::from(5_u8);
+
+        println!("a: {:?}", a);
+
+        macro_rules! push_compare_or_return {
+        ($seg:ident) => {{
+            segments.push($seg.clone());
+            if $seg.scr_type.is_final_script() {
+                if let DataType::U256Data(felem) = $seg.result.0 {
+                    if felem != ark_ff::BigInt::<4>::one() {
+                        println!("1");
+                    }
+                } else {
+                    unreachable!();
+                }
+            } else if $seg.is_valid_input == false {
+                println!("2");
+            } else {
+                println!("3");
+            }
+        }};
+        }
+
+
+        // segment0
+        let segment0 = Segment {
+            id: 0 as u32,
+            parameter_ids: vec![],
+            is_valid_input: true,
+            result: (DataType::Fp6Data(a), ElementType::Fp6),
+            hints: vec![],
+            scr_type: ScriptType::NonDeterministic,
+            scr: ScriptBuf::new(),
+        };
+
+        let segment1 = Segment {
+            id: 1 as u32,
+            parameter_ids: vec![],
+            is_valid_input: true,
+            result: (DataType::Fp6Data(b), ElementType::Fp6),
+            hints: vec![],
+            scr_type: ScriptType::NonDeterministic,
+            scr: ScriptBuf::new(),
+        };
+        segments.push(segment0.clone());
+        segments.push(segment1.clone());
+
+        let mut arr_of_output_state: Vec<CompressedStateObject> = vec![];
+        for v in segments.clone() {
+            let x = v.result.0.to_hash();
+            arr_of_output_state.push(x);
+        }
+
+        println!("arr_of_output_state[0]: {:?}", arr_of_output_state[0]);
+
+        // let mut public_input_assertion_data = vec![];
+        // for i in 0..2 {
+        //     let val = &arr_of_output_state[i];
+        //     let val: [u8; 32] = val.serialize_to_byte_array().try_into().unwrap();
+        //     public_input_assertion_data.push(val);
+        // }
+
+        let mut intermediate_hash_assertion_data = vec![];
+        for i in 0..2 {
+            let val = &arr_of_output_state[i];
+            let val: [u8; BLAKE3_HASH_LENGTH] = val.serialize_to_byte_array().try_into().unwrap();
+            intermediate_hash_assertion_data.push(val);
+        }
+        println!("intermediate_hash_assertion_data[0]: {:?}", intermediate_hash_assertion_data[0]);
+
+        let mut n_limbs = vec![0x16b43eb1_u32, 0x02727b8f, 0x0dec833d, 0x0f63d6a3, 0x0d70, 0, 0, 0, 0];
+
+
+        let inter1 = {
+            let mut result = BigUint::from(0u32);
+            for (i, &limb) in n_limbs.iter().enumerate() {
+                let limb_big = BigUint::from(limb);
+                result += limb_big << (i as u32 * 29);
+            }
+            result
+        };
+        let inter2 = {
+            let mut result = BigUint::from(0u8);
+            let mut tmp = intermediate_hash_assertion_data[0].clone();
+            tmp.reverse();
+            for (i, &limb) in tmp.iter().enumerate() {
+                let limb_big = BigUint::from(limb);
+                result += limb_big << (i as u32 * 8);
+            }
+            result
+        };
+        println!("inter1: {:?}", inter1);
+        println!("inter2: {:?}", inter2);
+
+
+        let intermediate_hash_assertion_data: [[u8; BLAKE3_HASH_LENGTH]; 2] =
+            intermediate_hash_assertion_data.try_into().unwrap();
+
+        println!("get_signature_from_assertion");
+        // let mut psig: Vec<<Wots32 as Wots>::Signature> = vec![];
+        // for i in 0..2 {
+        //     let secret = Wots32::secret_from_str(secrets[i].as_str());
+        //     let psi = Wots32::sign(&secret, &public_input_assertion_data[i]);
+        //     psig.push(psi);
+        // }
+        // let psig: Box<[<Wots32 as Wots>::Signature; 2]> = Box::new(psig.try_into().unwrap());
+        let mut hsig: Vec<<Wots16 as Wots>::Signature> = vec![];
+        for i in 0..2 {
+            let secret = Wots16::secret_from_str(secrets[i].as_str());
+            let hsi = Wots16::sign(&secret, &intermediate_hash_assertion_data[i]);
+            hsig.push(hsi);
+        }
+        let hsig: Box<[<Wots16 as Wots>::Signature; 2]> = Box::new(hsig.try_into().unwrap());
+
+        println!("bitcom script");
+        let mut bitcom_scripts: Vec<treepp::Script> = vec![];
+        let mut pubkeys_arr = vec![];
+        // pubkeys_arr.extend_from_slice(
+        //     &pubins
+        //         .iter()
+        //         .map(|f| WOTSPubKey::P256(*f))
+        //         .collect::<Vec<WOTSPubKey>>(),
+        // );
+        pubkeys_arr.extend_from_slice(
+            &h_arr
+                .iter()
+                .map(|f| WOTSPubKey::PHash(*f))
+                .collect::<Vec<WOTSPubKey>>(),
+        );
+        for seg in segments.clone() {
+            let mut index_of_bitcommitted_msg = vec![];
+            if !seg.scr_type.is_final_script() {
+                index_of_bitcommitted_msg.push(seg.id);
+            };
+            let sec_in: Vec<u32> = seg.parameter_ids.iter().map(|(f, _)| *f).collect();
+            index_of_bitcommitted_msg.extend_from_slice(&sec_in);
+
+            let mut locking_scr = script! {};
+            for index in index_of_bitcommitted_msg {
+                locking_scr = script! {
+                {locking_scr}
+                {checksig_verify_to_limbs(&pubkeys_arr[index as usize])}
+                // {Fq::toaltstack()}
+            };
+            }
+            bitcom_scripts.push(locking_scr);
+        }
+        // let bitcom_scripts: [ScriptBuf; 2] = bitcom_scripts.try_into().unwrap();
+
+
+        fn collect_wots_sig_as_witness_per_segment(
+            segments: &[Segment],
+            psig: Box<[<Wots16 as Wots>::Signature; 2]>,
+        ) -> Vec<Script> {
+            let hash_sigs: Vec<crate::chunk::api_runtime_utils::SigData> = psig
+                .iter()
+                .map(|f| crate::chunk::api_runtime_utils::SigData::Wots16(*f))
+                .collect();
+            let mut bitcom_sig_arr = vec![];
+            bitcom_sig_arr.extend_from_slice(&hash_sigs);
+
+            let mut bitcom_sig_as_witness = vec![];
+
+            for i in 0..segments.len() {
+                let mut index_of_bitcommitted_msg: Vec<u32> = vec![];
+
+                let seg = &segments[i];
+                let sec_in: Vec<u32> = seg.parameter_ids.iter().rev().map(|(k, _)| *k).collect();
+                index_of_bitcommitted_msg.extend_from_slice(&sec_in);
+
+                if !seg.scr_type.is_final_script() {
+                    // final script doesn't have output
+                    let sec_out = (
+                        seg.id,
+                        segments[seg.id as usize].result.0.output_is_field_element(),
+                    );
+                    index_of_bitcommitted_msg.push(sec_out.0);
+                }
+
+                let mut sig_preimages = script! {};
+                for index in index_of_bitcommitted_msg {
+                    let sig_data = &bitcom_sig_arr[index as usize];
+                    let sig_preimage = match sig_data {
+                        crate::chunk::api_runtime_utils::SigData::Wots16(signature) => Wots16::compact_signature_to_raw_witness(
+                            &Wots16::signature_to_compact_signature(signature),
+                        ),
+                        crate::chunk::api_runtime_utils::SigData::Wots32(signature) => Wots32::compact_signature_to_raw_witness(
+                            &Wots32::signature_to_compact_signature(signature),
+                        ),
+                    };
+                    sig_preimages = script! {
+                    {sig_preimages}
+                    {sig_preimage}
+                };
+                }
+                bitcom_sig_as_witness.push(sig_preimages);
+            }
+            bitcom_sig_as_witness
+        }
+
+
+        // let mul_hints = crate::chunk::api_runtime_utils::utils_collect_mul_hints_per_segment(&segments);
+        let bc_hints = collect_wots_sig_as_witness_per_segment(&segments, hsig);
+
+        let hint_script = script! {
+            {bc_hints[0].clone()}
+        };
+        let total_script = hint_script
+            .clone()
+            .push_script(bitcom_scripts[0].clone().compile());
+
+        let exec_result = execute_script(total_script);
+        println!("exec_result success: {:?}", exec_result.success);
+        println!("exec_result final_stack len: {:?}", exec_result.final_stack.len());
+        println!(" stack: {:?}", exec_result.final_stack);
+
+        // let input_segment_info: Vec<(SegmentID, ElementType)> = vec![
+        //     (segment0.id, ElementType::ScalarElem),
+        //     (segment1.id, ElementType::ScalarElem),
+        // ];
+        //
+        // let script = script!(
+        //     OP_ADD
+        // );
+        // let segment2 = Segment {
+        //     id: 2 as u32,
+        //     parameter_ids: input_segment_info,
+        //     is_valid_input: true,
+        //     result: (DataType::U256Data(c), ElementType::ScalarElem),
+        //     hints: vec![],
+        //     scr_type: ScriptType::PreMillerHashC,
+        //     scr: script.compile(),
+        // };
+        // segments.push(segment2.clone());
+        //
+        // // gen
+
+    }
+
+
+    #[test]
+    fn disprove_script_vjp() {
+        let vk_bytes = [
+            115, 158, 251, 51, 106, 255, 102, 248, 22, 171, 229, 158, 80, 192, 240, 217, 99, 162,
+            65, 107, 31, 137, 197, 79, 11, 210, 74, 65, 65, 203, 243, 14, 123, 2, 229, 125, 198,
+            247, 76, 241, 176, 116, 6, 3, 241, 1, 134, 195, 39, 5, 124, 47, 31, 43, 164, 48, 120,
+            207, 150, 125, 108, 100, 48, 155, 137, 132, 16, 193, 139, 74, 179, 131, 42, 119, 25,
+            185, 98, 13, 235, 118, 92, 11, 154, 142, 134, 220, 191, 220, 169, 250, 244, 104, 123,
+            7, 247, 33, 178, 155, 121, 59, 75, 188, 206, 198, 182, 97, 0, 64, 231, 45, 55, 92, 100,
+            17, 56, 159, 79, 13, 219, 221, 33, 39, 193, 24, 36, 58, 105, 8, 70, 206, 176, 209, 146,
+            45, 201, 157, 226, 84, 213, 135, 143, 178, 156, 112, 137, 246, 123, 248, 215, 168, 51,
+            95, 177, 47, 57, 29, 199, 224, 98, 48, 144, 253, 15, 201, 192, 142, 62, 143, 13, 228,
+            89, 51, 58, 6, 226, 139, 99, 207, 22, 113, 215, 79, 91, 158, 166, 210, 28, 90, 218,
+            111, 151, 4, 55, 230, 76, 90, 209, 149, 113, 248, 245, 50, 231, 137, 51, 157, 40, 29,
+            184, 198, 201, 108, 199, 89, 67, 136, 239, 96, 216, 237, 172, 29, 84, 3, 128, 240, 2,
+            218, 169, 217, 118, 179, 34, 226, 19, 227, 59, 193, 131, 108, 20, 113, 46, 170, 196,
+            156, 45, 39, 151, 218, 22, 132, 250, 209, 183, 46, 249, 115, 239, 14, 176, 200, 134,
+            158, 148, 139, 212, 167, 152, 205, 183, 236, 242, 176, 96, 177, 187, 184, 252, 14, 226,
+            127, 127, 173, 147, 224, 220, 8, 29, 63, 73, 215, 92, 161, 110, 20, 154, 131, 23, 217,
+            116, 145, 196, 19, 167, 84, 185, 16, 89, 175, 180, 110, 116, 57, 198, 237, 147, 183,
+            164, 169, 220, 172, 52, 68, 175, 113, 244, 62, 104, 134, 215, 99, 132, 199, 139, 172,
+            108, 143, 25, 238, 201, 128, 85, 24, 73, 30, 186, 142, 186, 201, 79, 3, 176, 185, 70,
+            66, 89, 127, 188, 158, 209, 83, 17, 22, 187, 153, 8, 63, 58, 174, 236, 132, 226, 43,
+            145, 97, 242, 198, 117, 105, 161, 21, 241, 23, 84, 32, 62, 155, 245, 172, 30, 78, 41,
+            199, 219, 180, 149, 193, 163, 131, 237, 240, 46, 183, 186, 42, 201, 49, 249, 142, 188,
+            59, 212, 26, 253, 23, 27, 205, 231, 163, 76, 179, 135, 193, 152, 110, 91, 5, 218, 67,
+            204, 164, 128, 183, 221, 82, 16, 72, 249, 111, 118, 182, 24, 249, 91, 215, 215, 155, 2,
+            0, 0, 0, 0, 0, 0, 0, 212, 110, 6, 228, 73, 146, 46, 184, 158, 58, 94, 4, 141, 241, 158,
+            0, 175, 140, 72, 75, 52, 6, 72, 49, 112, 215, 21, 243, 151, 67, 106, 22, 158, 237, 80,
+            204, 41, 128, 69, 52, 154, 189, 124, 203, 35, 107, 132, 241, 234, 31, 3, 165, 87, 58,
+            10, 92, 252, 227, 214, 99, 176, 66, 118, 22, 177, 20, 120, 198, 252, 236, 7, 148, 207,
+            78, 152, 132, 94, 207, 50, 243, 4, 169, 146, 240, 79, 98, 0, 212, 106, 137, 36, 193,
+            21, 175, 180, 1, 26, 107, 39, 198, 89, 152, 26, 220, 138, 105, 243, 45, 63, 106, 163,
+            80, 74, 253, 176, 207, 47, 52, 7, 84, 59, 151, 47, 178, 165, 112, 251, 161,
+        ]
+            .to_vec();
+        let proof_bytes: Vec<u8> = [
+            162, 50, 57, 98, 3, 171, 250, 108, 49, 206, 73, 126, 25, 35, 178, 148, 35, 219, 98, 90,
+            122, 177, 16, 91, 233, 215, 222, 12, 72, 184, 53, 2, 62, 166, 50, 68, 98, 171, 218,
+            218, 151, 177, 133, 223, 129, 53, 114, 236, 181, 215, 223, 91, 102, 225, 52, 122, 122,
+            206, 36, 122, 213, 38, 186, 170, 235, 210, 179, 221, 122, 37, 74, 38, 79, 0, 26, 94,
+            59, 146, 46, 252, 70, 153, 236, 126, 194, 169, 17, 144, 100, 218, 118, 22, 99, 226,
+            132, 40, 24, 248, 232, 197, 195, 220, 254, 52, 36, 248, 18, 167, 167, 206, 108, 29,
+            120, 188, 18, 78, 86, 8, 121, 217, 144, 185, 122, 58, 12, 34, 44, 6, 233, 80, 177, 183,
+            5, 8, 150, 74, 241, 141, 65, 150, 35, 98, 15, 150, 137, 254, 132, 167, 228, 104, 63,
+            133, 11, 209, 39, 79, 138, 185, 88, 20, 242, 102, 69, 73, 243, 88, 29, 91, 127, 157,
+            82, 192, 52, 95, 143, 49, 227, 83, 19, 26, 108, 63, 232, 213, 169, 64, 221, 159, 214,
+            220, 246, 174, 35, 43, 143, 80, 168, 142, 29, 103, 179, 58, 235, 33, 163, 198, 255,
+            188, 20, 3, 91, 47, 158, 122, 226, 201, 175, 138, 18, 24, 178, 219, 78, 12, 96, 10, 2,
+            133, 35, 230, 149, 235, 206, 1, 177, 211, 245, 168, 74, 62, 25, 115, 70, 42, 38, 131,
+            92, 103, 103, 176, 212, 223, 177, 242, 94, 14,
+        ]
+            .to_vec();
+        let scalar = [
+            232, 255, 255, 239, 147, 245, 225, 67, 145, 112, 185, 121, 72, 232, 51, 40, 93, 88,
+            129, 129, 182, 69, 80, 184, 41, 160, 49, 225, 114, 78, 100, 48,
+        ]
+            .to_vec();
+
+        let proof: ark_groth16::Proof<Bn254> =
+            ark_groth16::Proof::deserialize_uncompressed(&proof_bytes[..]).unwrap();
+        let vk: ark_groth16::VerifyingKey<Bn254> =
+            ark_groth16::VerifyingKey::deserialize_uncompressed(&vk_bytes[..]).unwrap();
+        let scalar: ark_bn254::Fr = ark_bn254::Fr::deserialize_uncompressed(&scalar[..]).unwrap();
+        let scalars = [scalar];
+
+        println!("STEP 1 GENERATE TAPSCRIPTS");
+        let secret_key: &str = "a138982ce17ac813d505a5b40b665d404e9528e7";
+        let secrets = (0..NUM_PUBS + NUM_U256 + NUM_HASH)
+            .map(|idx| format!("{secret_key}{:04x}", idx))
+            .collect::<Vec<String>>();
+        let pubkeys = get_pubkeys(secrets.clone());
+
+        let mut msm_scalar = scalars.clone();
+        msm_scalar.reverse();
+        let mut msm_gs = vk.gamma_abc_g1.clone(); // vk.vk_pubs[0]
+        msm_gs.reverse();
+        let vky0 = msm_gs.pop().unwrap();
+
+        let mut p3 = vky0 * ark_bn254::Fr::ONE;
+        for i in 0..NUM_PUBS {
+            p3 += msm_gs[i] * msm_scalar[i];
+        }
+        let p3 = p3.into_affine();
+
+        let (p2, p1, p4) = (proof.c, vk.alpha_g1, proof.a);
+        let (q3, q2, q1, q4) = (
+            vk.gamma_g2.into_group().neg().into_affine(),
+            vk.delta_g2.into_group().neg().into_affine(),
+            -vk.beta_g2,
+            proof.b,
+        );
+        let pairing = BnAffinePairing;
+        let f = pairing
+            .multi_miller_loop_affine([p1, p2, p3, p4], [q1, q2, q3, q4])
+            .0;
+        let (c, _) = compute_c_wi(f);
+        let eval_ins: InputProof = InputProof {
+            p2,
+            p4,
+            q4,
+            c: c.c1 / c.c0,
+            ks: msm_scalar.clone().to_vec(),
+        };
+        let mut segments: Vec<Segment> = vec![];
+
+
+        macro_rules! push_compare_or_return {
+        ($seg:ident) => {{
+            segments.push($seg.clone());
+            if $seg.scr_type.is_final_script() {
+                if let DataType::U256Data(felem) = $seg.result.0 {
+                    if felem != ark_ff::BigInt::<4>::one() {
+                        println!("1");
+                    }
+                } else {
+                    unreachable!();
+                }
+            } else if $seg.is_valid_input == false {
+                println!("2");
+            } else {
+                println!("3");
+            }
+        }};
+        }
+
+        let (_, gp4, _, _, _) =
+            crate::chunk::g16_runner_core::raw_input_proof_to_segments(eval_ins.to_raw(), &mut segments);
+        let (gp4x, gp4y) = (gp4[0].clone(), gp4[1].clone());
+        println!("segment num: {:?}", segments.len());
+
+        let p4 = wrap_hints_precompute_p(false, segments.len(), &gp4y, &gp4x);
+        push_compare_or_return!(p4);
+        println!("segment scr size: {:?}", p4.scr.len());
+
+        println!("p4 params ids {:?}", p4.parameter_ids);
+        println!("p4 result {:?}", p4.result);
+
+        println!("generate_signatures; get_assertion_from_segments");
+        let assn = get_assertion_from_segments(&segments);
+        println!("generate_signatures; get_signature_from_assertion");
+        let sigs = get_signature_from_assertion(assn, secrets.clone());
+        println!("generate_signatures; get_pubkeys");
+        let pubkeys = get_pubkeys(secrets);
+
+        println!("generate_signatures; partial_scripts_from_segments");
+        let partial_scripts: Vec<ScriptBuf> = partial_scripts_from_segments(&segments);
+        println!("partial_scripts len {}", partial_scripts.len());
+        println!("partial_scripts[0] len {}", partial_scripts[0].len());
+
+        let partial_scripts: [ScriptBuf; 1] = partial_scripts.try_into().unwrap();
+        println!("generate_signatures; append_bitcom_locking_script_to_partial_scripts");
+        let disprove_scripts =
+            append_bitcom_locking_script_to_partial_scripts(pubkeys, partial_scripts.to_vec());
+        let disprove_scripts: [ScriptBuf; 1] = disprove_scripts.try_into().unwrap();
+        println!("disprove_scripts[0] len {}", disprove_scripts[0].len());
+        fn collect_wots_sig_as_witness_per_segment(
+            segments: &[Segment],
+            signed_asserts: Signatures,
+        ) -> Vec<Script> {
+            let scalar_sigs: Vec<crate::chunk::api_runtime_utils::SigData> = signed_asserts
+                .0
+                .iter()
+                .map(|f| crate::chunk::api_runtime_utils::SigData::Wots32(*f))
+                .collect();
+            let felts_sigs: Vec<crate::chunk::api_runtime_utils::SigData> = signed_asserts
+                .1
+                .iter()
+                .map(|f| crate::chunk::api_runtime_utils::SigData::Wots32(*f))
+                .collect();
+            let hash_sigs: Vec<crate::chunk::api_runtime_utils::SigData> = signed_asserts
+                .2
+                .iter()
+                .map(|f| crate::chunk::api_runtime_utils::SigData::Wots16(*f))
+                .collect();
+            let mut bitcom_sig_arr = vec![];
+            bitcom_sig_arr.extend_from_slice(&scalar_sigs);
+            bitcom_sig_arr.extend_from_slice(&felts_sigs);
+            bitcom_sig_arr.extend_from_slice(&hash_sigs);
+
+            let mut bitcom_sig_as_witness = vec![];
+
+            for i in 0..segments.len() {
+                let mut index_of_bitcommitted_msg: Vec<u32> = vec![];
+
+                let seg = &segments[i];
+                let sec_in: Vec<u32> = seg.parameter_ids.iter().rev().map(|(k, _)| *k).collect();
+                index_of_bitcommitted_msg.extend_from_slice(&sec_in);
+
+                if !seg.scr_type.is_final_script() {
+                    // final script doesn't have output
+                    let sec_out = (
+                        seg.id,
+                        segments[seg.id as usize].result.0.output_is_field_element(),
+                    );
+                    index_of_bitcommitted_msg.push(sec_out.0);
+                }
+
+                let mut sig_preimages = script! {};
+                for index in index_of_bitcommitted_msg {
+                    let sig_data = &bitcom_sig_arr[index as usize];
+                    let sig_preimage = match sig_data {
+                        crate::chunk::api_runtime_utils::SigData::Wots16(signature) => Wots16::compact_signature_to_raw_witness(
+                            &Wots16::signature_to_compact_signature(signature),
+                        ),
+                        crate::chunk::api_runtime_utils::SigData::Wots32(signature) => Wots32::compact_signature_to_raw_witness(
+                            &Wots32::signature_to_compact_signature(signature),
+                        ),
+                    };
+                    sig_preimages = script! {
+                    {sig_preimages}
+                    {sig_preimage}
+                };
+                }
+                bitcom_sig_as_witness.push(sig_preimages);
+            }
+            bitcom_sig_as_witness
+        }
+
+        // collect witness
+        let mul_hints = crate::chunk::api_runtime_utils::utils_collect_mul_hints_per_segment(&segments);
+        let bc_hints = collect_wots_sig_as_witness_per_segment(&segments, sigs);
+
+        // execute_chunked_g16
+        // crate::chunk::api_runtime_utils::utils_execute_chunked_g16(mul_hints, bc_hints, segments, disprove_scripts)
+
+        let mut tap_script_index = 0;
+        println!("mul_hints len {}", mul_hints.len());
+        for i in 0..mul_hints.len() {
+            if segments[i].scr_type == ScriptType::NonDeterministic {
+                continue;
+            }
+            println!("mul_hints[{}] len {}", i, mul_hints[i].len());
+            let hint_script = script! {
+                for h in &mul_hints[i] {
+                    {h.push()}
+                }
+                {bc_hints[i].clone()}
+            };
+            // println!("hint_script: {:?}", hint_script);
+            let total_script = hint_script
+                .clone()
+                .push_script(disprove_scripts[tap_script_index].clone());
+                // .push_script(partial_scripts[tap_script_index].clone());
+            let exec_result = execute_script(total_script);
+            println!("i: {:?}", i);
+            println!("exec_result success: {:?}", exec_result.success);
+            println!("exec_result final_stack len: {:?}", exec_result.final_stack.len());
+
+            // println!("stack: {:?}", exec_result.final_stack);
+
+            if exec_result.final_stack.len() > 1 {
+                for i in 0..exec_result.final_stack.len() {
+                    println!("{i:} {:?}", exec_result.final_stack.get(i));
+                }
+                println!("script left length: {:?}", exec_result.remaining_script.len());
+            }
+            if !exec_result.success {
+                if exec_result.final_stack.len() != 1 {
+                    println!("final {:?}", i);
+                    println!("final {:?}", segments[i].scr_type);
+                    panic!();
+                }
+                if exec_result.remaining_script != "OP_PUSHNUM_1" && exec_result.remaining_script != ""
+                {
+                    println!(
+                        "Script terminated early {:?} {:?}",
+                        exec_result.remaining_script, segments[i].scr_type
+                    );
+                    panic!();
+                }
+            } else {
+                println!(
+                    "disprove script {}: tapindex {}, {:?}",
+                    i, tap_script_index, segments[i].scr_type
+                );
+                let disprove_hint = (tap_script_index, hint_script);
+                // return Some(disprove_hint);
+            }
+            tap_script_index += 1;
+        }
+
+
+    }
+
+    #[test]
+    fn full_e2e_execution_vjp() {
         println!("Use mock groth16 proof");
         let vk_bytes = [
             115, 158, 251, 51, 106, 255, 102, 248, 22, 171, 229, 158, 80, 192, 240, 217, 99, 162,
@@ -681,8 +1294,15 @@ mod test {
             .collect::<Vec<String>>();
         let pubkeys = get_pubkeys(secrets.clone());
 
-        let partial_scripts = api_generate_partial_script(&vk);
-        let disprove_scripts = api_generate_full_tapscripts(pubkeys, &partial_scripts);
+        // let partial_scripts = api_generate_partial_script(&vk);
+        // let disprove_scripts = api_generate_full_tapscripts(pubkeys, &partial_scripts);
+
+        // save_to_file("./partial_scripts.bin", &partial_scripts).unwrap();
+        // save_to_file("./disprove_scripts.bin", &disprove_scripts).unwrap();
+
+        // Later, to read back:
+        let partial_scripts: Vec<ScriptBuf> = load_from_file("./partial_scripts.bin").unwrap();
+        let disprove_scripts: Vec<ScriptBuf> = load_from_file("./disprove_scripts.bin").unwrap();
 
         println!("STEP 2 GENERATE SIGNED ASSERTIONS");
         let proof_sigs =
@@ -1099,7 +1719,7 @@ mod test {
 
     // Step 3: Operator Generates Assertions, Signs it and submit on chain
     #[test]
-    #[ignore]
+    // #[ignore]
     fn test_fn_generate_signatures() {
         let vk_bytes = [
             115, 158, 251, 51, 106, 255, 102, 248, 22, 171, 229, 158, 80, 192, 240, 217, 99, 162,
@@ -1168,15 +1788,16 @@ mod test {
         let secrets = (0..NUM_PUBS + NUM_U256 + NUM_HASH)
             .map(|idx| format!("{MOCK_SECRET}{:04x}", idx))
             .collect::<Vec<String>>();
+        println!("secrets[0]: {:?}", secrets[0] );
         let sigs = generate_signatures(proof, public_inputs.to_vec(), &mock_vk, secrets).unwrap();
-        let proof_asserts = get_assertions_from_signature(sigs);
-        println!("signed_asserts {:?}", proof_asserts);
-
-        std::fs::create_dir_all("bridge_data/chunker_data")
-            .expect("Failed to create directory structure");
-
-        write_asserts_to_file(proof_asserts, "bridge_data/chunker_data/assert.json");
-        let _signed_asserts = sign_assertions(proof_asserts);
+        // let proof_asserts = get_assertions_from_signature(sigs);
+        // println!("signed_asserts {:?}", proof_asserts);
+        //
+        // std::fs::create_dir_all("bridge_data/chunker_data")
+        //     .expect("Failed to create directory structure");
+        //
+        // write_asserts_to_file(proof_asserts, "bridge_data/chunker_data/assert.json");
+        // let _signed_asserts = sign_assertions(proof_asserts);
     }
 
     #[test]

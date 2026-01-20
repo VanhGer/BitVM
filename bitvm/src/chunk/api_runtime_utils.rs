@@ -28,7 +28,7 @@ use crate::{bn254::utils::Hint, execute_script};
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
-enum SigData {
+pub(crate) enum SigData {
     Wots16(<Wots16 as Wots>::Signature),
     Wots32(<Wots32 as Wots>::Signature),
 }
@@ -78,6 +78,11 @@ pub(crate) fn get_assertion_from_segments(segments: &[Segment]) -> Assertions {
     }
     let batch3: [[u8; BLAKE3_HASH_LENGTH]; NUM_HASH] =
         intermediate_hash_assertion_data.try_into().unwrap();
+
+    // let val = &arr_of_output_state[len];
+    // let val: [u8; BLAKE3_HASH_LENGTH] = val.serialize_to_byte_array().try_into().unwrap();
+    // 
+    // let batch3 = [val; NUM_HASH];
 
     (
         public_input_assertion_data,
@@ -357,7 +362,7 @@ pub(crate) fn get_assertions_from_signature(signed_asserts: Signatures) -> Asser
     asst
 }
 
-fn utils_collect_mul_hints_per_segment(segments: &[Segment]) -> Vec<Vec<Hint>> {
+pub(crate) fn utils_collect_mul_hints_per_segment(segments: &[Segment]) -> Vec<Vec<Hint>> {
     let aux_hints: Vec<Vec<Hint>> = segments
         .iter()
         .map(|seg| {

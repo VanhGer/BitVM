@@ -155,11 +155,11 @@ pub trait Verifier {
             // FIXME: Do trailing zeroes violate Bitcoin Script's minimum data push requirement?
             //        Maybe the script! macro removes the zeroes.
             //        There is a 1/256 chance that a signature contains a trailing zero.
-            if i == 0 {
-                println!("digit i: {:?}", digits[i as usize]);
-                println!("sig: {:?}", sig);
-                println!("bitcoin representation: {:?}", bitcoin_representation(digits[i as usize] as i32));
-            }
+            // if i == 0 {
+            //     println!("digit i: {:?}", digits[i as usize]);
+            //     println!("sig: {:?}", sig);
+            //     println!("bitcoin representation: {:?}", bitcoin_representation(digits[i as usize] as i32));
+            // }
             result.push(sig);
             result.push(bitcoin_representation(digits[i as usize] as i32));
         }
