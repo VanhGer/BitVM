@@ -38,7 +38,7 @@ bitcode = "0.6.3"
 bincode = "1.3.3"
 hex = "0.4.3" 
 reqwest = { version = "0.11", features = ["blocking", "rustls-tls"] }
-
+verifiable-circuit-babe = {git = "https://github.com/VanhGer/bitvm2-gc.git", branch = "feat/babe", package = "verifiable-circuit-babe" }
 [profile.dev]
 opt-level = 3
 
