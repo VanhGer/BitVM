@@ -1,2 +1,3 @@
 pub mod lamport;
-mod script;
+pub mod script;
+pub mod e2e_script_test;
